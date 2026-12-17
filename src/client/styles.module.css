@@ -27,13 +27,15 @@
   justify-content: center;
 }
 
-/* The primitives Menu wraps its anchor in its own span; without stretching it
-   the trigger shrinks to its content and the open highlight/menu no longer
-   line up with the Settings row. */
-.footerRoot > span {
-  display: flex;
-  width: 100%;
-  min-width: 0;
+.footerRoot > .footerButton,
+.footerRoot > .footerButtonRail {
+  flex: 1 1 auto;
+}
+
+/* The Menu's anchor is an empty span: this menu is positioned from an anchor POINT (the
+   trigger's bottom-right corner), so the anchor node itself carries no content and no box. */
+.menuAnchor {
+  display: none;
 }
 
 .footerButton {
@@ -828,7 +830,7 @@
 }
 /* ---- Sidebar shortcut menu: opens to the right of its trigger, roomier rows ---- */
 
-.menuCard {
+.menuCard.menuCard {
   box-sizing: border-box;
   /* The card is portaled to <body>, so this is a page-level layer, not a sidebar one:
      it must sit ABOVE the shell's own chrome even though its trigger lives inside the
@@ -836,7 +838,11 @@
      other portaled menu in the shell uses, and a tie there is decided by DOM order —
      too fragile to rely on when two menus can be open. 1200 puts ours one step above
      that shared level while staying below the document-preview overlays (10000+),
-     which are meant to cover everything. */
+     which are meant to cover everything.
+     The doubled class is DELIBERATE: the shell's own list rule (a single class) sets
+     min-width 144 / max-width 360, and on DSH 0.3 its stylesheet comes after ours, so a
+     single `.menuCard` lost the cascade (measured: the card opened 360 wide with the
+     shell's limits instead of ours). Two classes beat it on specificity, not order. */
   z-index: 1200;
   min-width: min(260px, calc(100vw - 24px));
   max-width: min(320px, calc(100vw - 24px));

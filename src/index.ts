@@ -29,8 +29,10 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { languageMismatch, languageTagOf, nameFromTitle, suggestName } from './share.ts'
 import { defaultShortcutDir, ShortcutStore, StoreFailure } from './store.ts'
+import { shortcutToolDefinitions } from './tools.ts'
+import type { ShortcutToolDeps } from './tools.ts'
 import { SHORTCUT_CHANNEL } from './types.ts'
-import type { ShortcutDraft, ShortcutEdit, ShortcutErrorCode, ShortcutTarget } from './types.ts'
+import type { ShortcutDraft, ShortcutEdit, ShortcutEntry, ShortcutErrorCode, ShortcutTarget } from './types.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'shortcut'
@@ -96,6 +98,16 @@ interface PromptRequestLike {
   readonly sessionId: string
   readonly mode: 'queue'
   readonly content: readonly { readonly type: 'text'; readonly text: string }[]
+}
+
+/**
+ * The one verb this plugin uses from the host's tool registry.
+ *
+ * Feature-detected rather than injected: a composition without a tool registry keeps loading
+ * this plugin, with the tools simply absent.
+ */
+interface ToolsServiceSurface {
+  register(definition: unknown): (() => void) | undefined
 }
 
 /** One user message as the wake-up path publishes it. */
@@ -539,6 +551,9 @@ function sendFailure(error: unknown): { code: ShortcutErrorCode; message: string
     return ownedBySubagent ? { code: 'target-unavailable', message } : { code: 'session-busy', message }
   }
   if (code === 'session/writer-held') return { code: 'session-busy', message }
+  // Raised by the delivery body itself, so it survives the throw/return shape change: a
+  // malformed stored address is the caller's input, not a transport failure.
+  if (code === 'invalid-input') return { code: 'invalid-input', message }
   if (/archiv/i.test(message) || /archiv/i.test(errorName) || code.includes('archiv')) {
     return { code: 'session-archived', message }
   }
@@ -560,7 +575,98 @@ function deliverySourceOf(entry: { readonly id: string; readonly name: string })
 }
 
 /**
- * Mount the shortcut store and its RPC channel.
+ * Where one delivery goes. `target.kind === 'subagent'` means the child inside
+ * `sessionId`; `main` means that session's own agent.
+ */
+interface DeliveryAddress {
+  readonly sessionId: string
+  readonly target: ShortcutTarget
+}
+
+/** One accepted delivery: the record and the address that actually received it. */
+interface DeliveryReceipt {
+  readonly entry: ShortcutEntry
+  readonly address: DeliveryAddress
+}
+
+/**
+ * Deliver one record's text to an explicit address.
+ *
+ * Shared by the RPC `send` verb and the `shortcut_send` agent tool: both must take the very
+ * same path, or an agent-triggered delivery would miss the waking card the reader gets.
+ * @param entry - the record being delivered.
+ * @param address - the session and target that receive it.
+ * @param signal - caller cancellation for the admission round-trip.
+ * @returns the receipt.
+ * @throws a classified failure (see {@link sendFailure}) when the host refuses.
+ */
+async function deliverAt(
+  ctx: Context,
+  entry: ShortcutEntry,
+  address: DeliveryAddress,
+  signal: AbortSignal,
+): Promise<DeliveryReceipt> {
+  const { sessionId, target } = address
+  // The prompt is delivered verbatim: the card is the packaging, not the message.
+  const text = entry.text
+  if (target.kind === 'main') {
+    const controller = ctx.get('sessionController') as SessionControllerSurface | undefined
+    if (controller === undefined) {
+      throw Object.assign(new Error('the host session service is unavailable'), { code: 'send-failed' })
+    }
+    if (typeof controller.resolveAgent === 'function') {
+      // The native WAKE-UP path (the one the host's own reminders use): publish a user
+      // message on the live agent and let the loop wake. A message that wakes an idle agent
+      // is rendered as a trigger card instead of a user bubble, which is the whole point of
+      // tagging the source and delivering this way.
+      const resolved = await controller.resolveAgent(sessionId)
+      if ('error' in resolved) throw resolved.error
+      resolved.agent.followup({
+        id: randomUUID(),
+        role: 'user',
+        content: [{ type: 'text', text }],
+        source: deliverySourceOf(entry),
+      })
+      const sessions = ctx.get('sessions') as SessionsSurface | undefined
+      if (sessions !== undefined && typeof sessions.flush === 'function') {
+        if (!await sessions.flush(resolved.agent.session)) {
+          throw Object.assign(new Error('the host did not persist the delivery'), { code: 'session/write-failed' })
+        }
+      }
+    } else if (typeof controller.prompt === 'function') {
+      // A host without the wake-up verb still delivers; it just renders as a user bubble.
+      await controller.prompt({
+        requestId: randomUUID(),
+        sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text }],
+      }, signal)
+    } else {
+      throw Object.assign(new Error('the host session service offers no delivery verb'), { code: 'send-failed' })
+    }
+  } else {
+    const childSessionId = target.childSessionId
+    if (childSessionId === undefined || childSessionId.length === 0) {
+      throw Object.assign(new Error('the target has no child session id'), { code: 'invalid-input' })
+    }
+    const subagents = ctx.get('subagents') as SubagentRuntimeSurface | undefined
+    if (subagents === undefined || typeof subagents.prompt !== 'function') {
+      throw Object.assign(new Error('the host subagent service is unavailable'), { code: 'send-failed' })
+    }
+    await subagents.prompt({
+      requestId: randomUUID(),
+      parentSessionId: sessionId,
+      childSessionId,
+      mode: 'continuable',
+      delivery: 'queue',
+      content: [{ type: 'text', text }],
+    }, signal)
+  }
+  return { entry, address: { sessionId, target } }
+}
+
+/**
+ * Mount the shortcut store, its RPC channel, and the agent tools that read and trigger it.
  * @param ctx - host context carrying the connection, session and subagent services.
  */
 export function apply(ctx: Context): void {
@@ -590,13 +696,14 @@ export function apply(ctx: Context): void {
   }
 
   /**
-   * Deliver one record's text to its addressed agent.
+   * Deliver one record's text to its addressed agent (the RPC `send` verb).
    *
    * A record with `anySession` set is addressed by the CALLER, not by the store: it goes to
    * the conversation the caller has open — that conversation itself, so a subagent or team
    * member opened as its own conversation receives it too, not that session's main agent —
    * and a caller that named none is refused. The record deliberately does not fall back to
    * the session it was captured from, because that fallback is what the switch turns off.
+   * The delivery itself is {@link deliverAt}, which the agent tool shares.
    * @param id - record identity.
    * @param signal - caller cancellation for the admission round-trip.
    * @param current - the conversation the caller has open, when it named one.
@@ -617,86 +724,31 @@ export function apply(ctx: Context): void {
      * decides the shape too: a child (subagent/teammate) has to go through the subagent
      * runtime with its parent, everything else through the session controller.
      */
-    const address: { sessionId: string; target: ShortcutTarget } = entry.anySession && current !== undefined
+    const address: DeliveryAddress = entry.anySession && current !== undefined
       ? current.parentSessionId === undefined
         ? { sessionId: current.sessionId, target: { kind: 'main' } }
         : { sessionId: current.parentSessionId, target: { kind: 'subagent', childSessionId: current.sessionId } }
       : { sessionId: entry.sessionId, target: entry.target }
-    const { sessionId, target } = address
-    // The prompt is delivered verbatim: the card is the packaging, not the message.
-    const text = entry.text
     try {
-      if (target.kind === 'main') {
-        const controller = ctx.get('sessionController') as SessionControllerSurface | undefined
-        if (controller === undefined) {
-          return fail('send-failed', 'the host session service is unavailable')
-        }
-        if (typeof controller.resolveAgent === 'function') {
-          // The native WAKE-UP path (the one the host's own reminders use): publish a user
-          // message on the live agent and let the loop wake. A message that wakes an idle agent
-          // is rendered as a trigger card instead of a user bubble, which is the whole point of
-          // tagging the source and delivering this way.
-          const resolved = await controller.resolveAgent(sessionId)
-          if ('error' in resolved) throw resolved.error
-          resolved.agent.followup({
-            id: randomUUID(),
-            role: 'user',
-            content: [{ type: 'text', text }],
-            source: deliverySourceOf(entry),
-          })
-          const sessions = ctx.get('sessions') as SessionsSurface | undefined
-          if (sessions !== undefined && typeof sessions.flush === 'function') {
-            if (!await sessions.flush(resolved.agent.session)) {
-              throw Object.assign(new Error('the host did not persist the delivery'), { code: 'session/write-failed' })
-            }
-          }
-        } else if (typeof controller.prompt === 'function') {
-          // A host without the wake-up verb still delivers; it just renders as a user bubble.
-          await controller.prompt({
-            requestId: randomUUID(),
-            sessionId,
-            mode: 'queue',
-            content: [{ type: 'text', text }],
-          }, signal)
-        } else {
-          return fail('send-failed', 'the host session service offers no delivery verb')
-        }
-      } else {
-        const childSessionId = target.childSessionId
-        if (childSessionId === undefined || childSessionId.length === 0) {
-          return fail('invalid-input', 'the target has no child session id')
-        }
-        const subagents = ctx.get('subagents') as SubagentRuntimeSurface | undefined
-        if (subagents === undefined || typeof subagents.prompt !== 'function') {
-          return fail('send-failed', 'the host subagent service is unavailable')
-        }
-        await subagents.prompt({
-          requestId: randomUUID(),
-          parentSessionId: sessionId,
-          childSessionId,
-          mode: 'continuable',
-          delivery: 'queue',
-          content: [{ type: 'text', text }],
-        }, signal)
-      }
+      const receipt = await deliverAt(ctx, entry, address, signal)
+      return value({
+        accepted: true,
+        entry: {
+          id: entry.id,
+          name: entry.name,
+          // The receipt names the session that ACTUALLY received it, so a client that
+          // navigates afterwards follows the any-session record to where it landed.
+          sessionId: receipt.address.sessionId,
+          target: { ...receipt.address.target },
+          navigate: entry.navigate,
+          anySession: entry.anySession,
+        },
+      })
     } catch (error: unknown) {
       const failure = sendFailure(error)
-      ctx.logger.warn(`dsh-shortcut: delivering "${entry.name}" (${target.kind}) failed (${failure.code}): ${failure.message}`)
+      ctx.logger.warn(`dsh-shortcut: delivering "${entry.name}" (${address.target.kind}) failed (${failure.code}): ${failure.message}`)
       return fail(failure.code, failure.message)
     }
-    return value({
-      accepted: true,
-      entry: {
-        id: entry.id,
-        name: entry.name,
-        // The receipt names the session that ACTUALLY received it, so a client that
-        // navigates afterwards follows the any-session record to where it landed.
-        sessionId,
-        target: { ...target },
-        navigate: entry.navigate,
-        anySession: entry.anySession,
-      },
-    })
   }
 
   /** Dispatch one channel request. */
@@ -752,6 +804,41 @@ export function apply(ctx: Context): void {
       ? service.register(ctx, SHORTCUT_CHANNEL, handle, { authority: 'trusted-host' })
       : service.rpc.handle(SHORTCUT_CHANNEL, handle, { authority: 'trusted-host' })
   }, 'dsh-shortcut: RPC channel')
+
+  // The agent tools. Feature-detected like every other optional seam here: a composition
+  // without a tool registry keeps the plugin (and its UI) working, with the tools absent.
+  // The delivery dependency goes through the SAME `deliverAt` the menu uses, so an
+  // agent-triggered shortcut lands exactly like a reader-triggered one — waking card included.
+  ctx.effect(() => {
+    const tools = ctx.get('tools') as ToolsServiceSurface | undefined
+    if (typeof tools?.register !== 'function') return () => {}
+    const deps: ShortcutToolDeps = {
+      list: () => store.list(),
+      deliver: async (entry, signal) => {
+        const receipt = await deliverAt(
+          ctx,
+          entry,
+          { sessionId: entry.sessionId, target: entry.target },
+          signal ?? new AbortController().signal,
+        )
+        return { sessionId: receipt.address.sessionId, target: receipt.address.target }
+      },
+      log: message => { ctx.logger.info(`dsh-shortcut: ${message}`) },
+    }
+    const disposers: Array<() => void> = []
+    for (const definition of shortcutToolDefinitions(deps)) {
+      try {
+        const dispose = tools.register(definition)
+        if (typeof dispose === 'function') disposers.push(dispose)
+      } catch (error: unknown) {
+        // A registry that refuses one definition (a taken name, a shape it does not accept)
+        // must not cost the other tools or the plugin itself.
+        const message = error instanceof Error ? error.message : String(error)
+        ctx.logger.warn(`dsh-shortcut: the tool registry refused ${String((definition as { name?: unknown }).name)}: ${message}`)
+      }
+    }
+    return () => { for (const dispose of disposers.reverse()) dispose() }
+  }, 'dsh-shortcut: agent tools')
 
   ctx.logger.info(`dsh-shortcut: shortcuts live in ${store.path}`)
 }

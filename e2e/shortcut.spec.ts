@@ -68,6 +68,23 @@ const FIRST_PROBE = LOCALE === 'en' ? 'Restart the dev' : '重启服务'
 /** A search query the capture dialog's tree must still match (it derives from `CAPTURE_TEXT`). */
 const TREE_QUERY = LOCALE === 'en' ? 'Restart' : '重启'
 
+/**
+ * Open the shell's Settings page.
+ *
+ * The settings entry moved: this shell keeps it in the account launcher's menu (设置 / Settings,
+ * Ctrl+Alt+,) instead of exposing it as its own footer row, so clicking the footer slot opens a
+ * MENU rather than the page. Both steps are visible controls, which keeps this honest about
+ * what a user does; the nav cell is looked up by its text, since the class local name is
+ * build-generated.
+ * @param page - the GUI page.
+ */
+async function openSettings(page: Page): Promise<void> {
+  await page.locator('[data-slot="sidebar.settings"] button').first().click()
+  const item = page.getByRole('menuitem', { name: /设置|Settings/ }).first()
+  await expect(item).toBeVisible({ timeout: 10_000 })
+  await item.click()
+}
+
 let fixture: Fixture
 let browser: Browser
 let page: Page
@@ -122,7 +139,7 @@ test.describe('dsh-shortcut (real Chromium)', () => {
     fixture?.cleanup()
   })
 
-  test('1. the sidebar trigger sits in the footer list above Settings, and the bubble button left of copy', async () => {
+  test('1. the sidebar trigger sits in the footer list above the shell\'s own footer row, and the bubble button left of copy', async () => {
     const trigger = page.locator('[data-dsh-shortcut-trigger]')
     await expect(trigger).toBeVisible()
     // Geometry is read in ONE pass: the shell draws the sidebar foot after boot,
@@ -133,28 +150,50 @@ test.describe('dsh-shortcut (real Chromium)', () => {
         return { x: box.x, y: box.y, width: box.width, height: box.height }
       }
       const ours = document.querySelector('[data-dsh-shortcut-trigger]')
+      // The shell's OWN footer row. This slot used to hold a Settings row; on this shell it
+      // holds the account launcher (设置 lives in its menu now), which is still the one row the
+      // shell draws in the same column — the reference for "reads as part of the stack".
       const candidates = [...document.querySelectorAll('[data-slot="sidebar.settings"] button')]
-      const settings = candidates.find(element => element.getBoundingClientRect().width > 0) ?? candidates[0]
+      const shellRow = candidates.find(element => element.getBoundingClientRect().width > 0) ?? candidates[0]
       return {
         ours: ours === null ? null : rect(ours),
-        settings: settings === undefined ? null : rect(settings),
-        // The slot IS the requirement: the shell draws this action list above its own
-        // Settings row, so a row in it is above Settings wherever it lands in the column.
+        // Our own row: the plugin's footer root, which the trigger now sits directly in (the
+        // Menu's wrapper span wraps only an empty anchor node, because the menu is positioned
+        // from an anchor point).
+        root: (() => {
+          const node = ours?.closest('[data-dsh-shortcut-footer]')
+          return node === null || node === undefined ? null : rect(node)
+        })(),
+        shellRow: shellRow === undefined ? null : rect(shellRow),
+        // The slot IS the requirement: the shell draws this action list above its own footer
+        // row, so a row in it is above that row wherever it lands in the column.
         inFooterSlot: ours !== null && ours.closest('div[data-slot="sidebar.footer.action"]') !== null,
         footerRows: document.querySelectorAll('div[data-slot="sidebar.footer.action"] button').length,
       }
     })
     expect(geometry.ours).not.toBeNull()
-    expect(geometry.settings).not.toBeNull()
-    // Ours fills the footer column the same way the Settings trigger does (same left edge,
-    // same width), so the two read as one stack.
-    expect(Math.abs(geometry.ours!.x - geometry.settings!.x)).toBeLessThanOrEqual(1)
-    expect(Math.abs(geometry.ours!.width - geometry.settings!.width)).toBeLessThanOrEqual(1)
-    // Above Settings — and NOT required to be flush against it: the footer action slot is
-    // shared with every other footer plugin, any of which may insert rows between the two.
+    expect(geometry.shellRow).not.toBeNull()
+    // OUR OWN box model is exact: the row button spans the row the plugin renders, so it reads
+    // as a shell footer row rather than a pill hugging its label.
+    expect(geometry.root).not.toBeNull()
+    expect(Math.abs(geometry.ours!.x - geometry.root!.x)).toBeLessThanOrEqual(1)
+    expect(Math.abs(geometry.ours!.width - geometry.root!.width)).toBeLessThanOrEqual(1)
+    // And it sits in the same column as the shell's own footer row, near enough to read as one
+    // stack. EDGE TO EDGE, not width: that row carries its own small inset on both sides
+    // (measured on this shell: our row spans 6..274, the shell's 8..272), so their widths
+    // differ by 4 while the rows visibly line up. Three pixels of slack on each edge keeps
+    // this statement about alignment instead of about a shell-owned inset.
+    const leftDelta = Math.abs(geometry.ours!.x - geometry.shellRow!.x)
+    const rightDelta = Math.abs(
+      (geometry.ours!.x + geometry.ours!.width) - (geometry.shellRow!.x + geometry.shellRow!.width),
+    )
+    expect(leftDelta).toBeLessThanOrEqual(3)
+    expect(rightDelta).toBeLessThanOrEqual(3)
+    // Above the shell's row — and NOT required to be flush against it: the footer action slot
+    // is shared with every other footer plugin, any of which may insert rows between the two.
     // An adjacency assertion here would go red the moment a second plugin is installed.
     expect(geometry.inFooterSlot).toBe(true)
-    expect(geometry.ours!.y).toBeLessThan(geometry.settings!.y)
+    expect(geometry.ours!.y).toBeLessThan(geometry.shellRow!.y)
     // The trailing affordance is the three-dot menu glyph, not a record count.
     await expect(trigger.locator('[data-dsh-shortcut-affordance]')).toBeVisible()
     await expect(trigger.locator('[data-dsh-shortcut-affordance] svg')).toHaveCount(1)
@@ -268,12 +307,21 @@ test.describe('dsh-shortcut (real Chromium)', () => {
 
     // The last menu item explains the plugin and how records are managed.
     const trigger = page.locator('[data-dsh-shortcut-trigger]')
+    const menu = page.getByRole('menu')
     await trigger.click()
     // Open keeps the same solid highlight the shell gives an open control.
     await expect(trigger).toHaveAttribute('data-active', '')
+    // Pressing the trigger again closes the menu. The trigger now lives OUTSIDE the Menu's own
+    // tree (the menu is positioned from an anchor point), so its press must still be recognized
+    // as ours rather than as an outside press that swallows the toggle.
+    await trigger.click()
+    await expect(menu).toBeHidden()
+    await expect(trigger).not.toHaveAttribute('data-active', '')
+    await trigger.click()
+    await expect(menu).toBeVisible()
+    await expect(trigger).toHaveAttribute('data-active', '')
     // The menu opens to the RIGHT of the sidebar trigger, and it is roomier than
     // a stock menu (wider card, >= 40px rows).
-    const menu = page.getByRole('menu')
     const triggerBox = await trigger.boundingBox()
     const menuBox = await menu.boundingBox()
     expect(triggerBox).not.toBeNull()
@@ -459,7 +507,7 @@ test.describe('dsh-shortcut (real Chromium)', () => {
 
     /** Settings → Shortcuts → this record's editor, open. */
     const openEditor = async (): Promise<void> => {
-      await page.locator('[data-slot="sidebar.settings"] button').first().click()
+      await openSettings(page)
       const tab = page.locator('button[class*="navCell"]').filter({ hasText: TAB_LABEL }).first()
       await expect(tab).toBeVisible({ timeout: 15_000 })
       await tab.click()
@@ -538,7 +586,7 @@ test.describe('dsh-shortcut (real Chromium)', () => {
   })
 
   test('4. the Settings page edits, adds and deletes records', async () => {
-    await page.locator('[data-slot="sidebar.settings"] button').first().click()
+    await openSettings(page)
     // The shell's own nav list; the class local name is stable across builds.
     const tab = page.locator('button[class*="navCell"]').filter({ hasText: TAB_LABEL }).first()
     await expect(tab).toBeVisible({ timeout: 15_000 })

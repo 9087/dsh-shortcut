@@ -16,7 +16,7 @@
  * @module dsh-shortcut/client/components/FooterEntry
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { IconEllipsisOutlineRegular, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ShortcutFailure } from '../api.ts'
@@ -58,6 +58,18 @@ export function ShortcutFooterEntry({ wide, t }: FooterEntryProps): ReactNode {
   const currentSessionId = useCurrentSessionId()
   const [open, setOpen] = useState(false)
   const [aboutOpen, setAboutOpen] = useState(false)
+  /**
+   * The viewport point this menu opens at, captured when it opens.
+   *
+   * DSH 0.3's `Menu` no longer reads `getAnchorRect`; it positions a portaled card with CSS
+   * anchor positioning FROM AN ANCHOR POINT, and an old shell reads the same point through
+   * `getAnchorRect`. One point — just to the right of the trigger's right edge, level with its
+   * bottom edge — reproduces the designed placement (right of the sidebar row, bottom-aligned)
+   * on both shell generations. The object lives in state, so a re-render while the menu is open
+   * cannot hand the shell a new identity (0.3 remounts a surface whose anchor changes).
+   */
+  const [anchorPoint, setAnchorPoint] = useState<{ readonly x: number; readonly y: number } | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
 
   // Claim the page-lifetime host seat and load the records once.
   useEffect(() => {
@@ -120,20 +132,47 @@ export function ShortcutFooterEntry({ wide, t }: FooterEntryProps): ReactNode {
 
   const label = t('trigger.label')
 
-  // `Menu`'s right side is anchored to the anchor's TOP. To make the menu's
-  // BOTTOM line up with the button's bottom edge, hand it a synthetic anchor
-  // rect whose top is `button.bottom - menuHeight`: the card then grows upward
-  // from the button's bottom line. The menu height is the live card height, so
-  // it stays aligned as the record list scrolls or changes.
+  /**
+   * Toggle the menu, capturing the anchor point when it OPENS (a close does not need a fresh
+   * point). Captured here rather than in an effect: the point is the trigger's own box at the
+   * press, and the button is already laid out.
+   */
+  const toggleMenu = (): void => {
+    if (open) {
+      setOpen(false)
+      return
+    }
+    const element = triggerRef.current
+    if (element !== null) {
+      const rect = element.getBoundingClientRect()
+      // Menu side="top" places the card's bottom 4px ABOVE the anchor's top; the +4 cancels it,
+      // so the card's bottom lines up with the button's bottom. align="start" places its left
+      // on the anchor's left; the +4 leaves the sidebar's 4px gutter.
+      setAnchorPoint({ x: rect.right + 4, y: rect.bottom + 4 })
+    }
+    setOpen(true)
+  }
+
+  // OLDer shells position from a rect, so hand them the same point as a zero-size rect with
+  // side="top" (x = r.left; y = r.top - listHeight - 4 → the card's bottom sits on r.top - 4).
+  // Newer shells read `anchorPoint` instead; both are passed, so one menu call serves both.
+  // (DSH 0.2.2-rc.5 removed getAnchorRect: a menu given only that fell back to its hidden
+  // anchor element and opened at a fixed spot — see dsh-diff-approval's fdc5d7f.)
   const menuAnchorRect = useCallback((): DOMRect | null => {
-    const triggerEl = document.querySelector('[data-dsh-shortcut-trigger]')
-    if (!(triggerEl instanceof HTMLElement)) return null
-    const rect = triggerEl.getBoundingClientRect()
-    const selector = css.menuCard === undefined ? '' : `.${css.menuCard}`
-    const card = selector.length === 0 ? null : document.querySelector(selector)
-    const height = card instanceof HTMLElement ? card.getBoundingClientRect().height : 0
-    return new DOMRect(rect.left, rect.bottom - height, rect.width, rect.height)
+    const element = triggerRef.current
+    if (element === null) return null
+    const rect = element.getBoundingClientRect()
+    return new DOMRect(rect.right + 4, rect.bottom + 4, 0, 0)
   }, [])
+
+  // Newer shells read these; older ones ignore them. They are SPREAD rather than listed because
+  // the dev-time Menu types are the old shell's (which has no anchorPoint/isExternalTrigger/
+  // returnFocus), and the same source must build and run against both.
+  const pointProp = anchorPoint === null ? {} : { anchorPoint }
+  const triggerProps = {
+    isExternalTrigger: (node: Node) => triggerRef.current?.contains(node) === true,
+    returnFocus: () => triggerRef.current,
+  }
 
   // Geometry mirrors the shell's Settings trigger row (same width, padding and
   // 4px / -2px margins), so the open-state highlight and the popup menu line up
@@ -141,6 +180,7 @@ export function ShortcutFooterEntry({ wide, t }: FooterEntryProps): ReactNode {
   // this control opens a menu rather than acting immediately.
   const trigger = (
     <button
+      ref={triggerRef}
       type="button"
       className={wide ? css.footerButton : css.footerButtonRail}
       aria-label={label}
@@ -149,7 +189,11 @@ export function ShortcutFooterEntry({ wide, t }: FooterEntryProps): ReactNode {
       aria-expanded={open}
       data-dsh-shortcut-trigger=""
       data-active={open ? '' : undefined}
-      onClick={() => { setOpen(value => !value) }}
+      // Keep an OPEN menu's document pointerdown handler from reading a press on our own
+      // trigger as an outside press and closing before the click toggles it (old shells have no
+      // isExternalTrigger). A closed menu has no such listener, so do not swallow the event then.
+      onPointerDown={(event) => { if (open) event.stopPropagation() }}
+      onClick={toggleMenu}
     >
       <span className={css.footerIcon}><ShortcutIcon /></span>
       {wide && <span className={css.footerLabel}>{label}</span>}
@@ -163,14 +207,18 @@ export function ShortcutFooterEntry({ wide, t }: FooterEntryProps): ReactNode {
 
   return (
     <div className={wide ? css.footerRoot : `${css.footerRoot} ${css.footerRailRoot}`} data-dsh-shortcut-footer="">
+      {trigger}
       <Menu
         open={open}
         onClose={() => { setOpen(false) }}
-        anchor={trigger}
+        anchor={<span className={css.menuAnchor} aria-hidden="true" />}
         items={items}
         onSelect={onSelect}
-        side="right"
+        side="top"
+        align="start"
         portal
+        {...pointProp}
+        {...triggerProps}
         getAnchorRect={menuAnchorRect}
         listClassName={css.menuCard ?? ''}
       />

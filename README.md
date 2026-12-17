@@ -50,6 +50,21 @@ Then restart `dsh web` and refresh the page.
    first line instead of getting stuck).
 3. Press that row in the sidebar menu: the message is sent to its target.
 
+## Agent tools
+
+Once installed, an agent can also work with the shortcuts through three tools:
+
+| Tool | What it does |
+|---|---|
+| `shortcut_list` | Lists every shortcut: name, where it delivers, its length and how the prompt starts |
+| `shortcut_show` | Shows one record in full, by name (or id) |
+| `shortcut_send` | Triggers one: delivers its prompt to its own target, exactly like pressing it in the menu |
+
+Names are **unique** (case-insensitive, trimmed), so a tool can address a record by name and never
+hits two matches. Two limits: `shortcut_send` refuses an **any-session** record (its target is
+whatever conversation the reader has open, which a tool call cannot decide), and it refuses to send
+to the session the calling agent is running in (that would queue the prompt as its own next message).
+
 ## Notes
 
 - Built and tested against `@deepseek-ai/dsh` **0.2.0-rc.2**.
