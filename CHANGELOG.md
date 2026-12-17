@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0](https://github.com/9087/dsh-shortcut/compare/v0.4.1...v0.5.0) (2026-12-17)
+
+### Features
+
+* add agent tools for the shortcut store, and anchor the menu on DSH 0.3 ([872471c](https://github.com/9087/dsh-shortcut/commit/872471cacb5b9b88f6b641b3c7fe06ce7199a46c))
+
 ## [0.4.1](https://github.com/9087/dsh-shortcut/compare/v0.4.0...v0.4.1) (2026-10-22)
 
 ### Bug Fixes
