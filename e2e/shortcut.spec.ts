@@ -150,9 +150,7 @@ test.describe('dsh-shortcut (real Chromium)', () => {
         return { x: box.x, y: box.y, width: box.width, height: box.height }
       }
       const ours = document.querySelector('[data-dsh-shortcut-trigger]')
-      // The shell's OWN footer row. This slot used to hold a Settings row; on this shell it
-      // holds the account launcher (设置 lives in its menu now), which is still the one row the
-      // shell draws in the same column — the reference for "reads as part of the stack".
+      // The shell's More button lives in the former Settings slot.
       const candidates = [...document.querySelectorAll('[data-slot="sidebar.settings"] button')]
       const shellRow = candidates.find(element => element.getBoundingClientRect().width > 0) ?? candidates[0]
       return {
@@ -178,17 +176,10 @@ test.describe('dsh-shortcut (real Chromium)', () => {
     expect(geometry.root).not.toBeNull()
     expect(Math.abs(geometry.ours!.x - geometry.root!.x)).toBeLessThanOrEqual(1)
     expect(Math.abs(geometry.ours!.width - geometry.root!.width)).toBeLessThanOrEqual(1)
-    // And it sits in the same column as the shell's own footer row, near enough to read as one
-    // stack. EDGE TO EDGE, not width: that row carries its own small inset on both sides
-    // (measured on this shell: our row spans 6..274, the shell's 8..272), so their widths
-    // differ by 4 while the rows visibly line up. Three pixels of slack on each edge keeps
-    // this statement about alignment instead of about a shell-owned inset.
-    const leftDelta = Math.abs(geometry.ours!.x - geometry.shellRow!.x)
-    const rightDelta = Math.abs(
-      (geometry.ours!.x + geometry.ours!.width) - (geometry.shellRow!.x + geometry.shellRow!.width),
-    )
-    expect(leftDelta).toBeLessThanOrEqual(3)
-    expect(rightDelta).toBeLessThanOrEqual(3)
+    // Match More's hit area, not just the apparent width of its hover fill.
+    for (const key of ['x', 'width', 'height'] as const) {
+      expect(geometry.ours![key], `More button ${key}`).toBeCloseTo(geometry.shellRow![key], 0)
+    }
     // Above the shell's row — and NOT required to be flush against it: the footer action slot
     // is shared with every other footer plugin, any of which may insert rows between the two.
     // An adjacency assertion here would go red the moment a second plugin is installed.
@@ -311,6 +302,7 @@ test.describe('dsh-shortcut (real Chromium)', () => {
     await trigger.click()
     // Open keeps the same solid highlight the shell gives an open control.
     await expect(trigger).toHaveAttribute('data-active', '')
+    await expect(trigger).toHaveCSS('background-clip', 'padding-box')
     // Pressing the trigger again closes the menu. The trigger now lives OUTSIDE the Menu's own
     // tree (the menu is positioned from an anchor point), so its press must still be recognized
     // as ours rather than as an outside press that swallows the toggle.

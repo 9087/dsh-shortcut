@@ -2,11 +2,7 @@
    shared dialog. Every colour/radius comes from the shell's design tokens, so
    the plugin follows light/dark and the host's theme without its own palette. */
 
-/* ---- Sidebar footer trigger (mirrors the shell's Settings trigger row) ----
-   The row pokes 2px past its seat on each side and keeps 4px of vertical
-   rhythm, exactly like the shell's Settings trigger row; that is what makes the
-   hover/open highlight and the popup menu line up with the Settings button
-   below. (Same geometry as dsh-diff-approval's footer layer.) */
+/* ---- Sidebar footer trigger: the slot already spans the shell's More row. ---- */
 
 .footerRoot {
   position: relative;
@@ -14,9 +10,9 @@
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  width: calc(100% + 4px);
-  height: 42px;
-  margin: 4px -2px 4px;
+  width: 100%;
+  height: 32px;
+  margin: 4px 0;
   min-width: 0;
 }
 
@@ -45,28 +41,32 @@
   gap: 8px;
   width: 100%;
   min-width: 0;
-  height: 42px;
+  height: 100%;
   margin: 0;
-  padding: 0 10px 0 8px;
+  padding: 6px 9px;
   border: none;
-  border-radius: var(--dsw-radius-md);
-  background: 0 0;
+  /* Keep the full hit area but inset the hover/open fill like More. */
+  border-inline: 3px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  background-clip: padding-box;
   color: var(--dsw-alias-label-primary);
   font-family: inherit;
   font-size: 14px;
-  line-height: 22px;
+  line-height: 20px;
   cursor: pointer;
   overflow: hidden;
 }
 
-.footerButton:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+.footerButton:hover,
+.footerButtonRail:hover {
+  background-color: var(--dsw-alias-interactive-bg-hover);
 }
 
 .footerButton[data-active],
 .footerButtonRail[data-active] {
   /* Open keeps a solid highlight, the same treatment diff-approval uses. */
-  background: var(--dsw-alias-interactive-bg-hover-solid);
+  background-color: var(--dsw-alias-interactive-bg-hover-solid);
 }
 
 .footerButton:focus-visible {
@@ -88,10 +88,6 @@
   background: 0 0;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
-}
-
-.footerButtonRail:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .footerButtonRail:focus-visible {

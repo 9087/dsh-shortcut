@@ -1,6 +1,6 @@
 /**
  * The sidebar-foot entry: the button in the footer action list the shell draws
- * above its own Settings button, and the menu it opens.
+ * above its own More button, and the menu it opens.
  *
  * Pressing a menu item delivers that shortcut's text into its target agent. By
  * default it also opens that target in the shell (the shortcut's "jump to that
@@ -174,10 +174,7 @@ export function ShortcutFooterEntry({ wide, t }: FooterEntryProps): ReactNode {
     returnFocus: () => triggerRef.current,
   }
 
-  // Geometry mirrors the shell's Settings trigger row (same width, padding and
-  // 4px / -2px margins), so the open-state highlight and the popup menu line up
-  // with the Settings button below it. The trailing ellipsis is the affordance:
-  // this control opens a menu rather than acting immediately.
+  // The trailing ellipsis signals that this button opens a menu.
   const trigger = (
     <button
       ref={triggerRef}
